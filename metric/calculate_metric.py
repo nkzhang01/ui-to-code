@@ -76,6 +76,7 @@ _ocr_cache: dict[Path, list[str]] = {}
 
 
 
+
 def load_json(path: Path) -> dict:
     return json.loads(path.read_text(encoding="utf-8", errors="ignore"))
 
@@ -388,7 +389,7 @@ def build_generated_utg_cluster_map(utg_data: dict) -> Tuple[Dict[str, str], int
     return cluster_map, duplicate_states
 
 
-def build_edge_set(utg_data: dict) -> set[Tuple[str, str]]:
+def build_edge_set(utg_data: dict, *, confirmed_only: bool = False) -> set[Tuple[str, str]]:
     edges = utg_data.get("E")
     if not isinstance(edges, list):
         edges = utg_data.get("edges", [])
@@ -398,6 +399,7 @@ def build_edge_set(utg_data: dict) -> set[Tuple[str, str]]:
         (str(edge.get("from", "")).strip(), str(edge.get("to", "")).strip())
         for edge in edges
         if isinstance(edge, dict)
+        and (not confirmed_only or edge.get("is_gt_interaction") is True)
         and str(edge.get("from", "")).strip()
         and str(edge.get("to", "")).strip()
     }
@@ -426,7 +428,7 @@ def split_edges_by_gold_cluster(
     return intra_page_edges, page_navigation_edges
 
 
-def build_success_edge_set(run_report: dict) -> set[Tuple[str, str]]:
+def build_success_edge_set(run_report: dict, *, confirmed_only: bool = False) -> set[Tuple[str, str]]:
     results = run_report.get("results", [])
     if not isinstance(results, list):
         return set()
@@ -435,6 +437,7 @@ def build_success_edge_set(run_report: dict) -> set[Tuple[str, str]]:
         for result in results
         if isinstance(result, dict)
         and str(result.get("status", "")).lower() == "success"
+        and (not confirmed_only or result.get("is_gt_interaction") is True)
         and str(result.get("from", "")).strip()
         and str(result.get("to", "")).strip()
     }
@@ -1112,19 +1115,23 @@ def calculate_interaction_metrics() -> List[dict]:
             run_report_path = generated_app_dir / RUN_REPORT_FILE
             has_images = True
             if generated_utg_path.exists():
-                generated_edges = build_edge_set(load_json(generated_utg_path))
+                utg = load_json(generated_utg_path)
+                generated_edges = build_edge_set(utg)
+                confirmed_edges = build_edge_set(utg, confirmed_only=True)
                 prediction_file = generated_utg_path
                 source = "generated_utg"
             elif run_report_path.exists() and has_images:
-                generated_edges = build_success_edge_set(load_json(run_report_path))
+                report = load_json(run_report_path)
+                generated_edges = build_success_edge_set(report)
+                confirmed_edges = build_success_edge_set(report, confirmed_only=True)
                 prediction_file = run_report_path
                 source = "successful_run_report_edges"
             else:
                 continue
 
-            implemented = gold_edges & generated_edges
-            missing = gold_edges - generated_edges
-            extra = generated_edges - gold_edges
+            implemented = gold_edges & confirmed_edges
+            missing = gold_edges - implemented
+            extra = generated_edges - implemented
             intra_page_implemented = implemented & intra_page_gold_edges
             page_navigation_implemented = implemented & page_navigation_gold_edges
             precision = safe_div(len(implemented), len(generated_edges))
